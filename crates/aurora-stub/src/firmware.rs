@@ -1159,9 +1159,18 @@ fn require_live_floor(
             .ok_or_else(|| crate::Error::Refused(format!("missing or invalid {label}")))
     }
     let required = numeric(Some(target), "target firmware", false)?;
-    let system = numeric(running, "running system firmware", false)?;
-    if version_slices_gt(&required, &system) {
-        refuse!("running system firmware is below {target}; update system firmware first");
+    // Aura names the release from its own table: a beta reads "27.4 beta", and a
+    // release newer than the table reads "unknown". Then only the iBoot
+    // comparison below can tell, and it always runs.
+    if running != Some("unknown") {
+        let release = running.map(|v| match v.split_once(" beta") {
+            Some((base, n)) if n.bytes().all(|b| b.is_ascii_digit()) => base,
+            _ => v,
+        });
+        let system = numeric(release, "running system firmware", false)?;
+        if version_slices_gt(&required, &system) {
+            refuse!("running system firmware is below {target}; update system firmware first");
+        }
     }
     let minimum = numeric(target_iboot, "target iBoot", true)?;
     let current = numeric(iboot1, "system iBoot1", true)?;
@@ -1205,6 +1214,30 @@ fn live_floor_checks_both_running_versions() {
     for value in [None, Some(""), Some("unrecognized")] {
         assert!(require_live_floor("27.2", value, current, target).is_err());
     }
+}
+
+/// Aura names a release from its own table: "unknown" when the table lacks it,
+/// "27.4 beta" for a beta. The iBoot pair is macOS 27.3's and 27.2's.
+#[test]
+fn live_floor_accepts_a_release_without_a_plain_number() {
+    let target = Some("mBoot-20457.41.3");
+    let check = |fw, boot| require_live_floor("27.2", target, Some(fw), boot);
+    check("unknown", Some("mBoot-20457.61.4")).unwrap();
+    check("27.4 beta", Some("mBoot-20457.80.49.0.1")).unwrap();
+    check("27.4 beta2", Some("mBoot-20457.80.60")).unwrap();
+    check("unknown", target).unwrap();
+    // The iBoot comparison is never skipped.
+    for fw in ["unknown", "27.2 beta", "27.4 beta"] {
+        for boot in [None, Some("unknown"), Some("mBoot-20457"),
+                     Some("mBoot-20457.1.29"), Some("mBoot-18000.161.10")] {
+            assert!(check(fw, boot).is_err(), "{fw} {boot:?}");
+        }
+    }
+    // A beta of an older release and any other text stay refused.
+    for fw in ["26.6 beta", "27 beta", "27.4 betax", "27.4 rc", "27.4beta", "beta", "Unknown", ""] {
+        assert!(check(fw, Some("mBoot-20457.61.4")).is_err(), "{fw}");
+    }
+    assert!(require_live_floor("27.2", None, Some("unknown"), target).is_err());
 }
 
 fn plan(s: &Session, current: &Installed, args: &Args, skip_kernel_gate: bool) -> Result<Plan> {
